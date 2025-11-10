@@ -118,9 +118,28 @@ def update_ema(target_params, source_params, rate=0.999):
 
 
 
+# def concat_y_to_X(X, y):
+#     if X is None:
+#         return y.reshape(-1, 1)
+#     return np.concatenate([y.reshape(-1, 1), X], axis=1)
+
+
 def concat_y_to_X(X, y):
+    """
+    Concatenate target y as the first column of X.
+    Handles the case where y is empty (size 0) or X is None.
+    """
+    # If y is empty, just return X (or empty array with correct shape)
+    if y is None or y.size == 0:
+        if X is None:
+            return np.empty((0, 0))  # empty dataset
+        return X
+
+    # If X is None, return y as a column vector
     if X is None:
         return y.reshape(-1, 1)
+
+    # Normal case: concatenate y as first column
     return np.concatenate([y.reshape(-1, 1), X], axis=1)
 
 

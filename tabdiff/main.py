@@ -6,10 +6,10 @@ import random
 
 import numpy as np
 from tabdiff.metrics import TabMetrics
-from tabdiff.modules.main_modules import UniModMLP
-from tabdiff.modules.main_modules import Model
-from tabdiff.models.unified_ctime_diffusion import UnifiedCtimeDiffusion
-from tabdiff.trainer import Trainer
+from tabdiff.modules.main_modules import UniModMLP, UniModMLPCost
+from tabdiff.modules.main_modules import Model, ModelCost
+from tabdiff.models.unified_ctime_diffusion import UnifiedCtimeDiffusion, UnifiedCtimeDiffusionCost
+from tabdiff.trainer import Trainer, TrainerCost
 import src
 import torch
 
@@ -182,10 +182,10 @@ def main(args):
                 )
                 raw_config['diffusion_params']['noise_schedule_params']['k'] = noise_schedule.k()[0].item()    # the target col is placed at the first position
             
-    backbone = UniModMLP(
+    backbone = UniModMLPCost(
         **raw_config['unimodmlp_params']
     )
-    model = Model(backbone, **raw_config['diffusion_params']['edm_params'])
+    model = ModelCost(backbone, **raw_config['diffusion_params']['edm_params'])
     model.to(device)
     
     ## Create and load y_only_model for imputation
@@ -212,7 +212,7 @@ def main(args):
     if not args.y_only and not args.non_learnable_schedule:
         raw_config['diffusion_params']['scheduler'] = 'power_mean_per_column'
         raw_config['diffusion_params']['cat_scheduler'] = 'log_linear_per_column'
-    diffusion = UnifiedCtimeDiffusion(
+    diffusion = UnifiedCtimeDiffusionCost(
         num_classes=categories,
         num_numerical_features=d_numerical,
         denoise_fn=model,
@@ -241,22 +241,62 @@ def main(args):
 
     ## Load Trainer
     sample_batch_size = raw_config['sample']['batch_size']
-    trainer = Trainer(
-        diffusion,
-        train_loader,
-        train_data,
-        val_data,
-        metrics,
-        logger,
-        **raw_config['train']['main'],
+    # trainer = Trainer(
+    #     diffusion,
+    #     train_loader,
+    #     train_data,
+    #     val_data,
+    #     metrics,
+    #     logger,
+    #     **raw_config['train']['main'],
+    #     sample_batch_size=sample_batch_size,
+    #     num_samples_to_generate=num_samples_to_generate,
+    #     model_save_path=raw_config['model_save_path'],
+    #     result_save_path=raw_config['result_save_path'],
+    #     device=device,
+    #     ckpt_path=ckpt_path,
+    #     y_only=args.y_only
+    # )
+    # trainer = TrainerCost(
+    #     diffusion,
+    #     train_loader,
+    #     train_data,
+    #     val_data,
+    #     metrics,
+    #     logger,
+    #     **raw_config['train']['main'],
+    #     sample_batch_size=sample_batch_size,
+    #     num_samples_to_generate=num_samples_to_generate,
+    #     model_save_path=raw_config['model_save_path'],
+    #     result_save_path=raw_config['result_save_path'],
+    #     eval_cost_array_path = "/mnt/home/sabil/raghav/cost_aware_version/CostTabDiff/costs_evaluation_corrected.pkl",  #TO BE MODIFIED IF NEEDED
+    #     device=device,
+    #     ckpt_path=ckpt_path,
+    #     y_only=args.y_only
+    # )
+    train_config = raw_config['train']['main']
+    trainer = TrainerCost(
+        diffusion=diffusion,
+        train_iter=train_loader,
+        dataset=train_data,
+        test_dataset=val_data,
+        metrics=metrics,
+        logger=logger,
+        lr=train_config['lr'],
+        weight_decay=train_config['weight_decay'],
+        steps=train_config['steps'],
+        batch_size=train_config['batch_size'],
+        check_val_every=train_config['check_val_every'],
         sample_batch_size=sample_batch_size,
-        num_samples_to_generate=num_samples_to_generate,
         model_save_path=raw_config['model_save_path'],
         result_save_path=raw_config['result_save_path'],
+        eval_cost_array_path="/mnt/home/sabil/raghav/cost_aware_version/CostTabDiff/costs_evaluation_corrected.pkl",
+        num_samples_to_generate=num_samples_to_generate,
         device=device,
         ckpt_path=ckpt_path,
         y_only=args.y_only
     )
+
     if args.mode == 'test':
         if args.report:
             if  is_dcr:

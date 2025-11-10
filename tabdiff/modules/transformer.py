@@ -4,9 +4,115 @@ import torch.nn as nn
 import torch.nn.init as nn_init
 import torch.nn.functional as F
 from torch import Tensor
-
 import math
 
+class CostAwareTokenizer(nn.Module):
+    def __init__(self, d_numerical, categories, d_token, bias):
+        """
+        __init__ no longer takes 'cost_vectors_list'.
+        It only sets up the *architecture* to process costs.
+        """
+        super().__init__()
+        
+        # --- Standard Numerical & CLS Token Setup ---
+        self.weight = nn.Parameter(Tensor(d_numerical + 1, d_token))
+        nn_init.kaiming_uniform_(self.weight, a=math.sqrt(5))
+
+        if categories is None:
+            d_bias = d_numerical
+            self.category_offsets = None
+            self.category_embeddings = None
+            self.cost_projectors = None
+        else:
+            d_bias = d_numerical + len(categories)
+            
+            # --- Standard Categorical Value Embedding Setup ---
+            category_offsets = torch.tensor([0] + list(categories[:-1])).cumsum(0)
+            self.register_buffer('category_offsets', category_offsets)
+            self.cat_weight = nn.Parameter(Tensor(sum(categories), d_token))
+            nn_init.kaiming_uniform_(self.cat_weight, a=math.sqrt(5))
+
+            # --- Cost Projector Setup ---
+            # 1. Create a "projector" (a Linear layer) for EACH categorical feature
+            #    This layer will learn the *general rule* for turning a cost
+            #    vector into a cost embedding.
+            self.cost_projectors = nn.ModuleList()
+            
+            # 2. We NO LONGER store the cost vectors as buffers.
+            #    We just build the linear layers.
+            for i, cat_size in enumerate(categories):
+                # Projector: [num_classes] -> [d_token]
+                self.cost_projectors.append(nn.Linear(cat_size, d_token))
+
+        # --- Standard Bias Setup ---
+        self.bias = nn.Parameter(Tensor(d_bias, d_token)) if bias else None
+        if self.bias is not None:
+            nn_init.kaiming_uniform_(self.bias, a=math.sqrt(5))
+
+    @property
+    def n_tokens(self):
+        return len(self.weight) + (
+            0 if self.category_offsets is None else len(self.category_offsets)
+        )
+
+    def forward(self, x_num, x_cat, cost_vectors_list):
+        """
+        'cost_vectors_list' is now a required argument here.
+        
+        cost_vectors_list: A list of 1D tensors. Each tensor contains the
+                             costs for one categorical feature for THIS batch.
+                             Example: [tensor([0.5, 0.8]), tensor([1.2, 0.1, 4.5])]
+        """
+        
+        # --- Standard CLS & Numerical Tokenization ---
+        x_some = x_num if x_cat is None else x_cat
+        assert x_some is not None
+        x_num = torch.cat(
+            [torch.ones(len(x_some), 1, device=x_some.device)]  # [CLS]
+            + ([] if x_num is None else [x_num]),
+            dim=1,
+        )
+        x = self.weight[None] * x_num[:, :, None]
+
+        # --- Categorical Tokenization ---
+        if x_cat is not None:
+            assert self.cost_projectors is not None, "Tokenizer created without categories, but x_cat was provided."
+            assert len(self.cost_projectors) == len(cost_vectors_list), \
+                f"Model expects {len(self.cost_projectors)} cost vectors, but got {len(cost_vectors_list)}"
+
+            i = 0 
+            for start, end in zip(self.category_offsets, torch.cat([self.category_offsets[1:], torch.tensor([x_cat.shape[1]], device=x_cat.device)])):
+                if start < end:
+                    
+                    # 1. Get the normal value embedding (as before)
+                    # Shape: [batch_size, 1, d_token]
+                    value_embedding = x_cat[:, start:end].unsqueeze(1) @ self.cat_weight[start:end][None]
+
+                    # 2. Get the DYNAMIC cost vector for this feature
+                    # Shape: [num_classes_i]
+                    raw_cost = cost_vectors_list[i].to(x.device) # Get cost vector from input list
+                    
+                    # 3. Project it to d_token using the learned projector
+                    # Input shape: [1, num_classes_i]
+                    # Output shape: [1, d_token]
+                    cost_embedding = self.cost_projectors[i](raw_cost.unsqueeze(0))
+
+                    # 4. ADD the cost embedding to the value embedding
+                    # [batch_size, 1, d_token] + [1, d_token] (broadcasts)
+                    token = value_embedding + cost_embedding
+
+                    x = torch.cat([x, token], dim=1) # Add our new cost-aware token
+                    i += 1 # Increment for next projector
+
+        if self.bias is not None:
+            bias = torch.cat(
+                [
+                    torch.zeros(1, self.bias.shape[1], device=x.device),
+                    self.bias,
+                ]
+            )
+            x = x + bias[None]
+        return x
 class Tokenizer(nn.Module):
 
     def __init__(self, d_numerical, categories, d_token, bias):
